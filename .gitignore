@@ -1,0 +1,7 @@
+out/
+testdata/
+*.mp4
+*.mov
+*.mkv
+__pycache__/
+.venv/
