@@ -85,6 +85,7 @@ be close to the number of page turns you recorded.
 
 ```sh
 python tests/make_test_video.py testdata        # synthetic two-part recording
+# add --phone for instant page turns at a variable frame rate, like a phone recorder
 python videobook.py testdata/part1.mp4 testdata/part2.mp4 -o out
 python tests/check.py testdata/truth.txt out/book.md
 ```

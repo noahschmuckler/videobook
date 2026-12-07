@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build a synthetic "e-reader screen recording" to exercise videobook.py.
 
+Pass --phone for instant page turns at a variable frame rate (no frames while
+the screen is still), which is what phone screen recorders produce.
+
 Writes <outdir>/part1.mp4, <outdir>/part2.mp4 and <outdir>/truth.txt.
 The text is generated filler, so no real book is needed to test.
 """
@@ -82,12 +85,12 @@ def render_screens(rng, n_screens):
     return screens, truth
 
 
-def write_video(path, screens, rng):
+def write_video(path, screens, rng, instant=False, vfr=False):
     raw = path.with_suffix(".avi")
     vw = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"MJPG"), FPS, (W, H))
     prev = None
     for s in screens:
-        if prev is not None:  # 5-frame slide transition
+        if prev is not None and not instant:  # 5-frame slide transition
             for k in range(1, 6):
                 off = int(W * k / 6)
                 f = np.hstack([prev[:, off:], s[:, :off]])
@@ -95,9 +98,13 @@ def write_video(path, screens, rng):
         for _ in range(rng.randint(24, 36)):  # ~1 second on screen
             vw.write(s)
         prev = s
+    for _ in range(6):  # recording ends on something that is not a page
+        vw.write(np.zeros_like(prev))
     vw.release()
     import subprocess
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw),
+    # vfr: drop repeated frames, the way phone screen recorders do for a still screen
+    filt = ["-vf", "mpdecimate", "-fps_mode", "vfr"] if vfr else []
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw), *filt,
                     "-c:v", "libx264", "-crf", "28", "-pix_fmt", "yuv420p", str(path)],
                    check=True)
     raw.unlink()
@@ -105,13 +112,15 @@ def write_video(path, screens, rng):
 
 def main():
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "testdata")
+    phone = "--phone" in sys.argv  # instant page turns + variable frame rate
+    kw = dict(instant=phone, vfr=phone)
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(7)
     screens, truth = render_screens(rng, 40)
     half = len(screens) // 2
     # part 2 starts by repeating the last screen of part 1, as a real re-recording might
-    write_video(out / "part1.mp4", screens[:half], rng)
-    write_video(out / "part2.mp4", screens[half - 1:], rng)
+    write_video(out / "part1.mp4", screens[:half], rng, **kw)
+    write_video(out / "part2.mp4", screens[half - 1:], rng, **kw)
     (out / "truth.txt").write_text("\n".join(truth) + "\n")
     print(f"{len(screens)} screens -> {out}")
 

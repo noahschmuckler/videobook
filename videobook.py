@@ -32,7 +32,7 @@ import pytesseract
 # 1. Page capture
 # --------------------------------------------------------------------------
 
-THUMB_W = 320
+THUMB_W = 480
 
 
 def _thumb(frame: np.ndarray) -> np.ndarray:
@@ -44,7 +44,7 @@ def _thumb(frame: np.ndarray) -> np.ndarray:
 
 def _changed(a: np.ndarray, b: np.ndarray) -> float:
     """Fraction of thumbnail pixels that differ noticeably."""
-    return float((cv2.absdiff(a, b) > 28).mean())
+    return float((cv2.absdiff(a, b) > 24).mean())
 
 
 def _sharpness(frame: np.ndarray) -> float:
@@ -67,24 +67,28 @@ class Capture:
 
 def capture_pages(path: Path, crop, sample_fps: float, min_stable: float,
                   change_thresh: float, log) -> list[Capture]:
-    """Return one frame for every stretch where the screen held still."""
+    """Return one frame for every stretch where the screen held still.
+
+    Works on timestamps, not frame counts: phone screen recorders write no
+    frames at all while the screen is still, so a page may be a single frame
+    followed by a long gap.
+    """
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise SystemExit(f"cannot open video: {path}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    step = max(1, round(fps / sample_fps))
-    need = max(2, round(min_stable * fps / step))  # samples needed to count as a page
+    min_gap = 1.0 / sample_fps
 
     captures: list[Capture] = []
     run: list[tuple[float, float, np.ndarray]] = []  # (sharpness, time, frame)
-    run_ref = None      # thumbnail at start of the current stable run
-    prev = None
+    run_ref = None      # thumbnail of the first frame of the current run
+    run_start = 0.0
     last_kept = None    # thumbnail of the last page we kept
 
-    def flush():
+    def flush(end: float):
         nonlocal run, last_kept
-        if len(run) >= need:
-            # Skip the first sample (may still hold animation residue), take sharpest.
+        if run and end - run_start >= min_stable:
+            # Prefer later frames: the first one after a change is often soft.
             best = max(run[1:] or run, key=lambda r: r[0])
             t = _thumb(best[2])
             if last_kept is None or _changed(t, last_kept) > change_thresh:
@@ -92,31 +96,32 @@ def capture_pages(path: Path, crop, sample_fps: float, min_stable: float,
                 last_kept = t
         run = []
 
-    idx = 0
-    while True:
-        ok = cap.grab()
+    idx = examined = 0
+    last_ts = -1.0
+    ts = 0.0
+    while cap.grab():
+        ts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if idx and ts <= 0:
+            ts = idx / fps  # container gave no timestamps
+        idx += 1
+        if ts - last_ts < min_gap - 1e-6:
+            continue
+        ok, frame = cap.retrieve()
         if not ok:
             break
-        if idx % step == 0:
-            ok, frame = cap.retrieve()
-            if not ok:
-                break
-            frame = crop_frame(frame, crop)
-            t = _thumb(frame)
-            moving = prev is not None and _changed(t, prev) > change_thresh
-            drifted = run_ref is not None and _changed(t, run_ref) > change_thresh
-            if moving or drifted:
-                flush()
-                run_ref = None
-            if not moving:
-                if run_ref is None:
-                    run_ref = t
-                run.append((_sharpness(frame), idx / fps, frame))
-            prev = t
-        idx += 1
-    flush()
+        last_ts = ts
+        examined += 1
+        frame = crop_frame(frame, crop)
+        t = _thumb(frame)
+        if run_ref is None or _changed(t, run_ref) > change_thresh:
+            flush(ts)               # the previous page lasted until now
+            run_ref, run_start = t, ts
+        if len(run) < 12:
+            run.append((_sharpness(frame), ts, frame))
+    flush(float("inf"))
     cap.release()
-    log(f"  {path.name}: {idx} frames @ {fps:.1f} fps -> {len(captures)} pages")
+    log(f"  {path.name}: {idx} frames over {ts:.0f}s, {examined} examined "
+        f"-> {len(captures)} pages")
     return captures
 
 
@@ -273,14 +278,25 @@ _TOKEN = r"""(?:
 CHROME = re.compile(rf"^\W*{_TOKEN}(?:[\s·•|\-–—]+{_TOKEN})*\W*$", re.I | re.X)
 
 
+CHROME_EDGE = re.compile(
+    r"^\W*(?:page|loc(?:ation)?\.?)\s+\d+\s+of\s+\d+\W*"
+    r"|\W*(?:page|loc(?:ation)?\.?)\s+\d+\s+of\s+\d+\W*$", re.I)
+
+
 def strip_chrome(blocks: list[Block]) -> list[Block]:
     out = []
     for b in blocks:
         if b.kind != "image":
-            b.lines = [l for l in b.lines if not CHROME.match(l)]
+            # whole-line chrome, then a footer that OCR glued onto a text line
+            b.lines = [CHROME_EDGE.sub("", l) for l in b.lines if not CHROME.match(l)]
+            b.lines = [l for l in b.lines if l.strip()]
             if not b.lines:
                 continue
         out.append(b)
+    # A "page" with no real word on it is noise (blank screen, recorder UI).
+    if not any(b.kind == "image" for b in out) and \
+            not re.search(r"[^\W\d_]{3,}", " ".join(page_lines(out))):
+        return []
     return out
 
 

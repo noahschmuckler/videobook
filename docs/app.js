@@ -3,9 +3,10 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const THUMB_W = 320;
+const THUMB_W = 480;
 const CHANGE_THRESH = 0.004;   // fraction of thumbnail pixels that must change
-const MIN_STABLE = 0.3;        // seconds a page must hold still
+const MIN_STABLE = 0.2;        // seconds of video a page must hold still
+const SAMPLE_MS = 40;          // how often the playing video is inspected
 const MAX_QUEUE = 3;           // captured pages waiting for OCR before we pause the video
 
 let files = [];
@@ -113,11 +114,15 @@ function grayOf(imageData) {
 
 function changed(a, b) {
   let c = 0;
-  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 28) c++;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 24) c++;
   return c / a.length;
 }
 
-/** Plays one video and calls onPage(canvas, time) once for every page that holds still. */
+/** Plays one video and calls onPage(canvas, time) once for every page that holds still.
+ *
+ * The picture is inspected on a timer, not per video frame: phone screen
+ * recorders write no frames while the screen is still, so a page is often a
+ * single frame followed by a long gap. */
 async function scanVideo(file, opts, onPage, onProgress, waitForRoom) {
   const video = $('video');
   const url = URL.createObjectURL(file);
@@ -129,72 +134,61 @@ async function scanVideo(file, opts, onPage, onProgress, waitForRoom) {
   thumb.width = THUMB_W; thumb.height = Math.max(1, Math.round(sh * THUMB_W / vw));
   const tg = thumb.getContext('2d', { willReadFrequently: true });
 
-  let prev = null, runRef = null, runStart = 0, taken = false, lastKept = null, pages = 0;
+  let runRef = null, runStart = 0, taken = false, lastKept = null, pages = 0, samples = 0;
 
   const step = (t) => {
+    samples++;
     tg.drawImage(video, 0, sy, vw, sh, 0, 0, thumb.width, thumb.height);
     const g = grayOf(tg.getImageData(0, 0, thumb.width, thumb.height));
-    const moving = prev && changed(g, prev) > CHANGE_THRESH;
-    const drifted = runRef && changed(g, runRef) > CHANGE_THRESH;
-    if (moving || drifted) runRef = null;
-    if (!moving) {
-      if (!runRef) { runRef = g; runStart = t; taken = false; }
-      else if (!taken && t - runStart >= MIN_STABLE) {
-        taken = true;
-        if (!lastKept || changed(g, lastKept) > CHANGE_THRESH) {
-          const c = document.createElement('canvas');
-          c.width = vw; c.height = sh;
-          c.getContext('2d').drawImage(video, 0, sy, vw, sh, 0, 0, vw, sh);
-          lastKept = g; pages++;
-          onPage(c, t);
-        }
+    if (!runRef || changed(g, runRef) > CHANGE_THRESH) {
+      runRef = g; runStart = t; taken = false;          // picture changed: new run
+    } else if (!taken && t - runStart >= MIN_STABLE) {
+      taken = true;                                     // held still long enough
+      if (!lastKept || changed(g, lastKept) > CHANGE_THRESH) {
+        const c = document.createElement('canvas');
+        c.width = vw; c.height = sh;
+        c.getContext('2d').drawImage(video, 0, sy, vw, sh, 0, 0, vw, sh);
+        lastKept = g; pages++;
+        onPage(c, t);
       }
     }
-    prev = g;
-    onProgress(t / (video.duration || 1));
+    onProgress(Math.min(1, t / (video.duration || 1)));
   };
 
   try {
-    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-      video.playbackRate = opts.speed;
-      await new Promise((resolve, reject) => {
-        let paused = false, finished = false, handle = 0;
-        const done = () => {
-          finished = true; video.cancelVideoFrameCallback(handle);
-          video.removeEventListener('ended', done); resolve();
-        };
-        video.addEventListener('ended', done);
-        video.addEventListener('error', () => reject(new Error('video playback failed')), { once: true });
-        const onFrame = async (_now, meta) => {
+    video.playbackRate = opts.speed;
+    await new Promise((resolve, reject) => {
+      let finished = false, timer = 0;
+      const done = () => {
+        if (finished) return;
+        finished = true; clearTimeout(timer);
+        video.removeEventListener('ended', onEnded); resolve();
+      };
+      const onEnded = () => {                           // make sure the last page is taken
+        step(video.duration); step(video.duration + MIN_STABLE); done();
+      };
+      const tick = async () => {
+        if (finished) return;
+        if (stopRequested) { video.pause(); return done(); }
+        if (video.readyState >= 2 && !video.seeking) step(video.currentTime);
+        if (waitForRoom.full()) {                       // let OCR catch up
+          video.pause();
+          await waitForRoom.wait();
           if (finished) return;
-          if (stopRequested) { video.pause(); return done(); }
-          step(meta.mediaTime);
-          if (waitForRoom.full() && !paused) {      // let OCR catch up
-            paused = true; video.pause();
-            await waitForRoom.wait();
-            paused = false;
-            if (stopRequested) return done();
-            if (!video.ended) video.play().catch(reject);
-          }
-          if (!video.ended && !finished) handle = video.requestVideoFrameCallback(onFrame);
-        };
-        handle = video.requestVideoFrameCallback(onFrame);
-        video.play().catch(reject);
-      });
-    } else {
-      // Older browsers: step through by seeking.
-      for (let t = 0; t < video.duration && !stopRequested; t += 0.1) {
-        video.currentTime = t;
-        await waitEvent(video, 'seeked');
-        step(t);
-        if (waitForRoom.full()) await waitForRoom.wait();
-      }
-    }
+          if (stopRequested) return done();
+          if (!video.ended) await video.play().catch(reject);
+        }
+        if (!finished) timer = setTimeout(tick, SAMPLE_MS);
+      };
+      video.addEventListener('ended', onEnded);
+      video.addEventListener('error', () => reject(new Error('video playback failed')), { once: true });
+      video.play().then(tick, reject);
+    });
   } finally {
     video.pause(); video.removeAttribute('src'); video.load();
     URL.revokeObjectURL(url);
   }
-  return pages;
+  return { pages, samples };
 }
 
 // ----------------------------------------------- 2/3. OCR + figure detection
@@ -388,12 +382,19 @@ function ratio(a, b) {              // 1 - normalised edit distance
 const similar = (a, b) => { a = norm(a); b = norm(b); return !!a && !!b && ratio(a, b) > 0.88; };
 const pageLines = (blocks) => blocks.filter((b) => b.kind !== 'image').flatMap((b) => b.lines);
 
+const CHROME_EDGE = /^\W*(?:page|loc(?:ation)?\.?)\s+\d+\s+of\s+\d+\W*|\W*(?:page|loc(?:ation)?\.?)\s+\d+\s+of\s+\d+\W*$/gi;
+
 function stripChrome(blocks) {
-  return blocks.filter((b) => {
+  const out = blocks.filter((b) => {
     if (b.kind === 'image') return true;
-    b.lines = b.lines.filter((l) => !CHROME.test(l));
+    // whole-line chrome, then a footer that OCR glued onto a text line
+    b.lines = b.lines.filter((l) => !CHROME.test(l))
+      .map((l) => l.replace(CHROME_EDGE, '')).filter((l) => l.trim());
     return b.lines.length > 0;
   });
+  // A "page" with no real word on it is noise (blank screen, recorder UI).
+  if (!out.some((b) => b.kind === 'image') && !/\p{L}{3,}/u.test(pageLines(out).join(' '))) return [];
+  return out;
 }
 
 function dropOverlap(prevLines, blocks) {
@@ -547,7 +548,7 @@ async function run() {
         $('scanStat').textContent = `Scanning video ${i + 1} of ${files.length} · ${captured} pages found`;
         $('scanBar').style.width = (100 * (i + frac) / files.length) + '%';
       }, room);
-      log(`  ${n} pages found`);
+      log(`  ${n.pages} pages found (${n.samples} checks)`);
     }
     scanning = false;
     wakeConsumers.splice(0).forEach((fn) => fn());
