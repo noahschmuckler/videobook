@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>videobook</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #fffdf9; --ink: #1f1d1a; --muted: #6b665e;
+    --line: #ddd7cb; --accent: #2f5d50; --accent-ink: #fff; --warn: #9a3b2e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171614; --card: #201f1c; --ink: #ece8df; --muted: #9c968a;
+            --line: #37352f; --accent: #7fbfa9; --accent-ink: #10201b; --warn: #e08a7b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 20px 16px 64px; }
+  h1 { font-size: 1.6rem; margin: 8px 0 2px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 20px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+            padding: 16px; margin-bottom: 14px; }
+  h2 { font-size: 1.05rem; margin: 0 0 10px; }
+  h2 span { color: var(--muted); font-weight: 500; margin-right: 6px; }
+  label { display: block; font-size: 0.9rem; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], input[type=number], select {
+    width: 100%; padding: 10px; font: inherit; color: var(--ink);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  .row { display: flex; gap: 10px; } .row > * { flex: 1; min-width: 0; }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 0.95rem; }
+  .check input { width: 20px; height: 20px; }
+  button { font: inherit; font-weight: 600; padding: 12px 16px; border-radius: 10px;
+           border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; width: 100%; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .pick { display: block; text-align: center; padding: 18px; border: 2px dashed var(--line);
+          border-radius: 10px; color: var(--ink); font-weight: 600; margin: 0; cursor: pointer; }
+  .pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  ol#files { list-style: none; padding: 0; margin: 10px 0 0; }
+  ol#files li { display: flex; align-items: center; gap: 8px; padding: 8px 0;
+                border-top: 1px solid var(--line); font-size: 0.92rem; }
+  ol#files .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ol#files .size { color: var(--muted); font-variant-numeric: tabular-nums; }
+  ol#files button { padding: 4px 10px; }
+  .hint { color: var(--muted); font-size: 0.85rem; margin: 6px 0 0; }
+  #cropPreview { display: block; max-width: 100%; max-height: 320px; margin: 10px auto 0;
+                 border: 1px solid var(--line); border-radius: 6px; }
+  .bar { height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; margin: 6px 0 2px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .stat { font-size: 0.9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #video { display: block; width: 110px; border-radius: 6px; border: 1px solid var(--line); background: #000; }
+  .live { display: flex; gap: 12px; align-items: flex-start; } .live > div { flex: 1; min-width: 0; }
+  #log { font: 12px/1.4 ui-monospace, Menlo, monospace; color: var(--muted); white-space: pre-wrap;
+         max-height: 110px; overflow: auto; margin: 10px 0 0; }
+  .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; text-align: center; }
+  .summary b { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+  .summary small { color: var(--muted); }
+  .stack > * + * { margin-top: 8px; } .stack button { width: 100%; }
+  textarea { width: 100%; height: 220px; margin-top: 12px; padding: 10px; border-radius: 8px;
+             border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+             font: 13px/1.45 ui-monospace, Menlo, monospace; }
+  .err { color: var(--warn); font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>videobook</h1>
+  <p class="lede">Turn a screen recording of e-reader pages into Markdown. Everything runs on this device; your videos are never uploaded.</p>
+
+  <section id="s-files">
+    <h2><span>1</span>Choose the videos</h2>
+    <label class="pick">Select video files
+      <input id="pick" type="file" accept="video/*" multiple>
+    </label>
+    <ol id="files"></ol>
+    <p class="hint" id="orderHint" hidden>Put them in reading order with the arrows.</p>
+  </section>
+
+  <section id="s-opts">
+    <h2><span>2</span>Settings</h2>
+    <label for="title">Book title</label>
+    <input id="title" type="text" value="Book">
+    <div class="row">
+      <div><label for="cropTop">Trim top %</label><input id="cropTop" type="number" min="0" max="40" step="0.5" value="0"></div>
+      <div><label for="cropBottom">Trim bottom %</label><input id="cropBottom" type="number" min="0" max="40" step="0.5" value="0"></div>
+    </div>
+    <canvas id="cropPreview" hidden></canvas>
+    <p class="hint">Trim away the status bar and the page-number footer if you like. Common footers are also removed automatically.</p>
+    <label for="speed">Scan speed</label>
+    <select id="speed">
+      <option value="1">1× (most careful)</option>
+      <option value="2" selected>2×</option>
+      <option value="4">4× (fast phones)</option>
+    </select>
+    <label class="check"><input id="optImages" type="checkbox" checked> Capture pictures and diagrams</label>
+    <label class="check"><input id="optShots" type="checkbox" checked> Include a screenshot of every page in the zip</label>
+  </section>
+
+  <section id="s-run">
+    <h2><span>3</span>Run</h2>
+    <button id="start" class="primary" disabled>Start</button>
+    <div id="progress" hidden>
+      <div class="live">
+        <video id="video" muted playsinline></video>
+        <div>
+          <div class="stat" id="scanStat">Scanning…</div>
+          <div class="bar"><i id="scanBar"></i></div>
+          <div class="stat" id="ocrStat">Reading pages…</div>
+          <div class="bar"><i id="ocrBar"></i></div>
+        </div>
+      </div>
+      <p class="hint">Keep this tab open and the screen on until it finishes.</p>
+      <button id="stop" style="margin-top:10px;width:100%">Stop and keep what's done</button>
+    </div>
+    <div id="log"></div>
+  </section>
+
+  <section id="s-done" hidden>
+    <h2><span>4</span>Your book</h2>
+    <div class="summary">
+      <div><b id="nScreens">0</b><small>screens</small></div>
+      <div><b id="nWords">0</b><small>words</small></div>
+      <div><b id="nImages">0</b><small>pictures</small></div>
+    </div>
+    <div class="stack">
+      <button id="dlZip" class="primary">Download everything (.zip)</button>
+      <button id="dlMd">Download text only (book.md)</button>
+      <button id="share" hidden>Share book.md…</button>
+    </div>
+    <textarea id="preview" readonly aria-label="Preview of book.md"></textarea>
+  </section>
+</main>
+<script src="vendor/tesseract.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

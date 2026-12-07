@@ -3,6 +3,15 @@
 Turn a screen recording of e-reader pages into a Markdown file (plus cropped
 figures) that you can hand to an LLM.
 
+## Two ways to run it
+
+- **In a browser, including on a phone:** the `docs/` folder is a static web
+  app (GitHub Pages ready). Pick the videos, tap Start, download a zip. All
+  processing happens on the device; nothing is uploaded.
+- **On a computer:** the `videobook.py` command-line tool below.
+
+Both use the same pipeline.
+
 ## What it does
 
 1. **Finds pages.** Scans the video for stretches where the screen holds still
@@ -79,6 +88,15 @@ python tests/make_test_video.py testdata        # synthetic two-part recording
 python videobook.py testdata/part1.mp4 testdata/part2.mp4 -o out
 python tests/check.py testdata/truth.txt out/book.md
 ```
+
+## Testing the web app
+
+```sh
+node tests/browser_test.js <dir with part1.webm, part2.webm> <output dir>
+```
+
+Runs the page in headless Chromium (needs Playwright) and saves `book.md`,
+the zip and UI screenshots.
 
 ## Limits
 
